@@ -68,6 +68,24 @@ def origin_allowed(origin: Optional[str]) -> bool:
     return origin.rstrip("/") in allowed
 
 
+def ws_reject_reason(ws: WebSocket) -> Optional[str]:
+    """Returns a human-readable rejection reason for a websocket handshake,
+    or None if it would pass. Used to make 403s diagnosable in logs."""
+    device_id = ws.query_params.get("device", "")
+    token = ws.query_params.get("token") or None
+    origin = ws.headers.get("origin")
+    if not device_id:
+        return "missing device id (?device=)"
+    if not origin_allowed(origin):
+        return ("origin not allowed: %r (set ALLOWED_ORIGINS to the exact "
+                "scheme+host+port the browser uses)" % (origin or "<none sent>"))
+    if not check_token(device_id, token):
+        if not get_settings().tokens.get(device_id):
+            return "unknown device id %r (not in AUTH_TOKENS)" % device_id
+        return "missing or invalid token for %r" % device_id
+    return None
+
+
 def ws_identity(ws: WebSocket) -> Tuple[str, Optional[str]]:
     """Verify a websocket handshake. Raises AuthError -> closed by caller."""
     device_id = ws.query_params.get("device", "")

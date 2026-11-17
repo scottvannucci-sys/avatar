@@ -23,8 +23,17 @@ services:
       GATEWAY_PORT: "8090"
       AUTH_TOKENS: ${AUTH_TOKENS:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
-      STT_URL: http://ai-stt:8100
-      TTS_QWEN_URL: http://ai-tts-qwen:8101
+      # HTTPS (needed for the tablet microphone). Mount certs read-only:
+      #   GATEWAY_TLS_CERT=/certs/cert.pem  GATEWAY_TLS_KEY=/certs/key.pem
+      # and uncomment the certs volume below. Generate with:
+      #   npm run cert   (or scripts/make-cert.js)  -> ./certs/
+      GATEWAY_TLS_CERT: ${GATEWAY_TLS_CERT:-}
+      GATEWAY_TLS_KEY: ${GATEWAY_TLS_KEY:-}
+      STT_URL: ${STT_URL:-http://ai-stt:8100}
+      STT_CONTRACT: ${STT_CONTRACT:-auto}
+      TTS_QWEN_URL: ${TTS_QWEN_URL:-http://ai-tts-qwen:8101}
+      TTS_QWEN_CONTRACT: ${TTS_QWEN_CONTRACT:-auto}
+      TTS_QWEN_VOICE: ${TTS_QWEN_VOICE:-assistant}
       TTS_FISH_URL: ${TTS_FISH_URL:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
@@ -36,6 +45,11 @@ services:
       MAX_AUDIO_MB: ${MAX_AUDIO_MB:-10}
       RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-30}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TTS_KEEPWARM_S: ${TTS_KEEPWARM_S:-90}
+      TTS_WARMUP_TIMEOUT_S: ${TTS_WARMUP_TIMEOUT_S:-420}
+      TTS_TIMEOUT_S: ${TTS_TIMEOUT_S:-300}
+    # volumes:
+    #   - ./certs:/certs:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/healthz',timeout=2)"]
       interval: 30s

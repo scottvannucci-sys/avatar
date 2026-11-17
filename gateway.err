@@ -6,3 +6,7 @@ INFO:     127.0.0.1:65092 - "WebSocket /ws?device=fire-hd10-office&type=browser-
 INFO:     connection open
 INFO:     127.0.0.1:53945 - "WebSocket /ws?device=fire-hd10-office&type=browser-tablet&name=Tablet&room=office" [accepted]
 INFO:     connection open
+INFO:     127.0.0.1:53342 - "WebSocket /ws?device=probe-check" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:64306 - "WebSocket /ws?device=fire-hd10-office&type=browser-tablet&name=Tablet&room=office" [accepted]
+INFO:     connection open

@@ -204,31 +204,33 @@ LAC.audio = (function (u) {
     var self = this;
     this._micReadyCb = onReady || this._micReadyCb;
     var nav = window.navigator;
-    var gum = nav.getUserMedia || nav.webkitGetUserMedia || nav.mozGetUserMedia;
-    if (!gum) {
-      this._micFailed = true;
-      if (this.bus) {
-        this.bus.emit('assistant.error', { message: 'Microphone capture not supported by this browser' });
-      }
-      return false;
-    }
+    /* getUserMedia is a SECURE-CONTEXT API: on plain http (except
+     * localhost) browsers hide navigator.mediaDevices entirely, which is
+     * an origin problem, not a browser-capability problem. */
     var isSecure = (location.protocol === 'https:') ||
                    (location.hostname === 'localhost') ||
                    (location.hostname === '127.0.0.1');
-    if (!isSecure) {
-      /* Android 5.1 Chrome/WebView block getUserMedia on insecure origins;
-       * some old builds allow it — try anyway, fall back on failure. */
-      // try anyway below
+    var modern = nav.mediaDevices && typeof nav.mediaDevices.getUserMedia === 'function';
+    var legacy = nav.getUserMedia || nav.webkitGetUserMedia || nav.mozGetUserMedia;
+    if (!modern && !legacy) {
+      this._micFailed = true;
+      if (this.bus) {
+        this.bus.emit('assistant.error', {
+          message: isSecure
+            ? 'Microphone capture not supported by this browser'
+            : 'Microphone blocked on insecure origin — open the avatar via https:// (browsers hide mic APIs on plain http)'
+        });
+      }
+      return false;
     }
     this._micRequested = true;
     try {
-      if (nav.mediaDevices && nav.mediaDevices.getUserMedia) {
-        /* modern browsers (Chrome 53+): promise-based API. The legacy
-         * callback API below is gone from current Chrome entirely. */
+      if (modern) {
+        /* modern browsers (Chrome 53+): promise-based API */
         nav.mediaDevices.getUserMedia({ audio: true, video: false })
           .then(onGumOk, onGumFail);
       } else {
-        gum.call(nav, { audio: true, video: false }, onGumOk, onGumFail);
+        legacy.call(nav, { audio: true, video: false }, onGumOk, onGumFail);
       }
     } catch (e) {
       onGumFail(e);

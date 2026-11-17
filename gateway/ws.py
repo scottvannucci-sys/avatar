@@ -16,7 +16,7 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from .auth import ws_identity, AuthError
+from .auth import ws_identity, ws_reject_reason, AuthError
 from .events import ClientFrame
 from .hub import hub
 from .log import log
@@ -30,6 +30,11 @@ router = APIRouter()
 
 @router.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    reason = ws_reject_reason(ws)
+    if reason is not None:
+        log(log_ws, "warning", "ws handshake rejected",
+            device_id=ws.query_params.get("device", ""),
+            origin=ws.headers.get("origin"), reason=reason)
     try:
         device_id, _tok = ws_identity(ws)
     except AuthError as e:
