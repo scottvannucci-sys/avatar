@@ -1,0 +1,8 @@
+INFO:     Started server process [67300]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8090 (Press CTRL+C to quit)
+INFO:     127.0.0.1:65092 - "WebSocket /ws?device=fire-hd10-office&type=browser-tablet&name=Tablet&room=office" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:53945 - "WebSocket /ws?device=fire-hd10-office&type=browser-tablet&name=Tablet&room=office" [accepted]
+INFO:     connection open

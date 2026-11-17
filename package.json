@@ -1,0 +1,16 @@
+{
+  "name": "local-ai-companion-avatar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser-based AI companion avatar (v0.1) — Canvas 2D visual core with mock voice/agent pipeline, for Fire HD 10 and desktop browsers.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "cert": "node scripts/make-cert.js",
+    "check": "node scripts/es5-check.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT"
+}

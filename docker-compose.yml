@@ -1,0 +1,144 @@
+# =====================================================================
+# Local AI Companion — v0.2 deployment
+#
+#   docker compose up -d --build                      # gateway only (safe)
+#   docker compose --profile gpu up -d --build        # + STT + Qwen TTS
+#   docker compose --profile tts-fish up -d --build   # + Fish S2-Pro
+#
+# GPU services are opt-in via profiles. Model dirs are bind-mounted
+# READ-ONLY from paths configured in .env (MODELS_ROOT).
+# =====================================================================
+
+services:
+  # ------------------------------------------------------------ gateway
+  ai-voice-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    container_name: ai-voice-gateway
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_PORT:-8090}:8090"
+    environment:
+      GATEWAY_PORT: "8090"
+      AUTH_TOKENS: ${AUTH_TOKENS:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      STT_URL: http://ai-stt:8100
+      TTS_QWEN_URL: http://ai-tts-qwen:8101
+      TTS_FISH_URL: ${TTS_FISH_URL:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_SYSTEM_PROMPT: ${LLM_SYSTEM_PROMPT:-}
+      ULA_BASE_URL: ${ULA_BASE_URL:-}
+      ULA_API_KEY: ${ULA_API_KEY:-}
+      TRANSCRIPT_RETENTION: ${TRANSCRIPT_RETENTION:-memory}
+      MAX_AUDIO_MB: ${MAX_AUDIO_MB:-10}
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/healthz',timeout=2)"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    networks: [voice]
+
+  # ------------------------------------------------------------ STT (gpu)
+  ai-stt:
+    profiles: ["gpu"]
+    build:
+      context: .
+      dockerfile: Dockerfile.stt
+    container_name: ai-stt
+    restart: unless-stopped
+    environment:
+      MODEL_DIR: /models/whisper-large-v3-turbo-ct2
+      STT_DEVICE: cuda
+      STT_COMPUTE_TYPE: ${STT_COMPUTE_TYPE:-float16}
+      STT_CONCURRENCY: ${STT_CONCURRENCY:-1}
+      MAX_AUDIO_MB: ${MAX_AUDIO_MB:-10}
+      MAX_AUDIO_SECONDS: ${MAX_AUDIO_SECONDS:-30}
+    volumes:
+      # read-only bind mount of the DISCOVERED model dir; edit in .env
+      - ${STT_MODEL_DIR_HOST:-/srv/models/whisper-large-v3-turbo-ct2}:/models/whisper-large-v3-turbo-ct2:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8100/healthz',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 5
+    networks: [voice]
+
+  # ------------------------------------------------------------ TTS qwen (gpu)
+  ai-tts-qwen:
+    profiles: ["gpu"]
+    build:
+      context: .
+      dockerfile: Dockerfile.tts
+    container_name: ai-tts-qwen
+    restart: unless-stopped
+    command: ["python3", "-m", "uvicorn", "tts_qwen:app", "--host", "0.0.0.0", "--port", "8101"]
+    environment:
+      MODEL_DIR: /models/qwen3-tts-12hz-1.7b-base
+      TTS_DEVICE: cuda
+      TTS_MIN_VRAM_MB: ${TTS_QWEN_MIN_VRAM_MB:-6000}
+      PORT: "8101"
+    volumes:
+      - ${QWEN_MODEL_DIR_HOST:-/srv/models/qwen3-tts-12hz-1.7b-base}:/models/qwen3-tts-12hz-1.7b-base:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8101/healthz',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 180s
+      retries: 5
+    networks: [voice]
+
+  # ------------------------------------------------------------ TTS fish (gpu, optional)
+  ai-tts-fish:
+    profiles: ["tts-fish"]
+    build:
+      context: .
+      dockerfile: Dockerfile.tts
+    container_name: ai-tts-fish
+    restart: unless-stopped
+    command: ["python3", "-m", "uvicorn", "tts_fish:app", "--host", "0.0.0.0", "--port", "8102"]
+    environment:
+      MODEL_DIR: /models/fish-s2-pro
+      TTS_DEVICE: cuda
+      TTS_MIN_VRAM_MB: ${TTS_FISH_MIN_VRAM_MB:-16000}
+      PORT: "8102"
+    volumes:
+      - ${FISH_MODEL_DIR_HOST:-/srv/models/fish-s2-pro}:/models/fish-s2-pro:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8102/healthz',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 180s
+      retries: 5
+    networks: [voice]
+
+networks:
+  voice:
+    driver: bridge

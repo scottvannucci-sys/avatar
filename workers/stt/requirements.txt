@@ -1,0 +1,12 @@
+# GPU worker deps: install exact pins on the server after discovery
+# confirms CUDA/driver versions; these are known-good baselines for
+# CUDA 12.x + RTX 3090 / DGX Spark.
+faster-whisper>=1.0.3
+onnxruntime-gpu>=1.17     # silero VAD
+torch>=2.3                # runtime VRAM introspection (mem_get_info)
+numpy<2.3
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+pydantic>=2.6
+python-json-logger>=2.0

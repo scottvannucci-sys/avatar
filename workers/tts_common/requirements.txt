@@ -1,0 +1,11 @@
+torch>=2.3
+torchaudio>=2.3
+soundfile>=0.12
+numpy<2.3
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+# NOTE: the actual Qwen3-TTS / Fish inference packages are intentionally
+# NOT pinned here. They are installed after the on-server discovery pass
+# identifies the checkpoint format and the matching runtime package
+# (transformers / vllm / vendor wheel). See INTEGRATION_PLAN.md §TTS.

@@ -1,0 +1,25 @@
+# ai-stt: faster-whisper worker (CUDA). Build with the discovered model
+# directory bind-mounted at /models (read-only) — no weights in layers.
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    MODEL_DIR=/models/whisper-large-v3-turbo-ct2
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3.11 python3-pip ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY workers/stt/requirements.txt /app/requirements.txt
+RUN pip3 install --no-cache-dir -r /app/requirements.txt
+
+COPY workers/stt/main.py /app/main.py
+COPY workers/stt/convert.py /app/convert.py
+
+EXPOSE 8100
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=5 \
+  CMD python3 -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8100/healthz',timeout=3)"
+
+CMD ["python3", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8100"]
