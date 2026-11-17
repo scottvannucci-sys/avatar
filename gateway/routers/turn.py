@@ -239,6 +239,9 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
     emit("assistant.response", {"text": reply, "turn_id": turn.id})
     audio_url = None
     tts_stage = turn.stage("tts")
+    from ..log import log as _log
+    _log(log_turn, "info", "tts stage start",
+         turn_id=turn.id, timeout_s=s.tts_timeout_s)
 
     def speech_text(t: str) -> str:
         """Strip markdown noise so the voice reads clean prose."""

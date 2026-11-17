@@ -639,22 +639,22 @@ LAC.audio = (function (u) {
         var a = this._audioEl || (this._audioEl = new Audio());
         a.src = url;
         a.onended = function () { self.stopSpeech(true); if (onEnded) { onEnded(); } };
-        a.onerror = function () { self.stopSpeech(true); if (onEnded) { onEnded(); } };
+        a.onerror = function () {
+          if (self.bus) {
+            self.bus.emit('assistant.error', { message: 'Speech audio failed to load (check gateway logs)' });
+          }
+          self.stopSpeech(true);
+          if (onEnded) { onEnded(); }
+        };
         var p = a.play();
         if (p && typeof p.then === 'function') {
           p.then(function () {
-            try {
-              var AC = window.AudioContext || window.webkitAudioContext;
-              if (AC && self._ctx) {
-                var src = self._ctx.createMediaElementSource(a);
-                self._spAnalyser = self._ctx.createAnalyser();
-                self._spAnalyser.fftSize = 256;
-                self._spData = new Uint8Array(self._spAnalyser.fftSize);
-                src.connect(self._spAnalyser);
-                self._spAnalyser.connect(self._ctx.destination);
-                self._speechSourceIsReal = true;
-              }
-            } catch (e) { /* CORS/tainted: keep simulated envelope */ }
+            /* NOTE: deliberately NOT routing the element through WebAudio
+             * (createMediaElementSource) for amplitude analysis. Once an
+             * element is routed, its sound flows only through the graph —
+             * if the AudioContext is suspended (mobile autoplay policies,
+             * e.g. Silk), playback advances silently with NO sound. Direct
+             * element output is bulletproof; visuals use the envelope. */
           }, function () {
             /* autoplay blocked: surface it, replay on next tap */
             self._handlePlayBlock(url, onEnded);
