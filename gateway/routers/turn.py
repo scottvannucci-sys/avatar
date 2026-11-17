@@ -244,12 +244,24 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
          turn_id=turn.id, timeout_s=s.tts_timeout_s)
 
     def speech_text(t: str) -> str:
-        """Strip markdown noise so the voice reads clean prose."""
+        """Strip markdown noise so the voice reads clean prose, and cap the
+        spoken length: shorter synthesis = lower latency = playback lands
+        inside mobile autoplay gesture windows."""
         import re
         t = re.sub(r"[*_`#>]+", "", t)
         t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)   # [text](url) -> text
         t = re.sub(r"\s*\n+\s*", " ", t)
-        return t.strip()
+        t = t.strip()
+        cap = 320
+        if len(t) > cap:
+            cut = t[:cap]
+            best = -1
+            for sep in (". ", "! ", "? "):
+                idx = cut.rfind(sep)
+                if idx > best:
+                    best = idx
+            t = (cut[:best + 1] if best > 40 else cut.rstrip()) + " …"
+        return t
 
     try:
         picked = await registry.first_healthy_tts()

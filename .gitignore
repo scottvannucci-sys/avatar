@@ -1,6 +1,7 @@
 node_modules/
 certs/
 *.pem
+docker-compose.override.yml
 shots/.cdpprofile/
 shots/.chromeprofile/
 npm-debug.log*

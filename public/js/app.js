@@ -421,6 +421,9 @@ LAC.app = (function (u) {
     if (!this._hold) { return; }
     this._hold = false;
     this.els.ptt.className = '';
+    /* the RELEASE is the last gesture before the answer plays (~10s later):
+     * renew the audio lease here so it is as fresh as possible for Silk */
+    this.audio.unlockAudio();
     this.audio.setPushHold(false);
     this.bus.emit('assistant.audio_finished', { source: 'mic' });
 

@@ -606,18 +606,22 @@ LAC.audio = (function (u) {
     } catch (e) { /* unlock is best-effort */ }
   };
 
-  /* Autoplay rejection: tell the user and replay on the next tap. */
+  /* Autoplay rejection: tell the user and replay on the next tap.
+   * Guarded by a playback sequence number so a stale pending answer can
+   * never hijack a newer turn's tap. */
   AudioService.prototype._handlePlayBlock = function (url, onEnded) {
     var self = this;
+    var seq = this._playSeq;
     this._pendingUrl = url;
     this._pendingEnded = onEnded || null;
     if (this.bus) {
-      this.bus.emit('assistant.error', { message: 'Tap the screen once to enable sound' });
+      this.bus.emit('assistant.error', { message: 'Tap the screen once to hear the answer' });
     }
     var retry = function () {
       document.removeEventListener('touchstart', retry);
       document.removeEventListener('mousedown', retry);
-      if (self._pendingUrl) {
+      /* only replay if no newer playback started since */
+      if (self._pendingUrl && self._playSeq === seq) {
         var u = self._pendingUrl;
         var cb = self._pendingEnded;
         self._pendingUrl = null;
@@ -631,6 +635,10 @@ LAC.audio = (function (u) {
 
   AudioService.prototype.playSpeech = function (url, onEnded) {
     var self = this;
+    this._playSeq = (this._playSeq || 0) + 1;
+    /* a newer play cancels any stale tap-retry */
+    this._pendingUrl = null;
+    this._pendingEnded = null;
     this._speaking = true;
     this._speechSourceIsReal = false;
     if (this.bus) { this.bus.emit('assistant.audio_started', { source: 'speech', real: false }); }
