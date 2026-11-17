@@ -25,7 +25,9 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       # HTTPS (needed for the tablet microphone). Mount certs read-only:
       #   GATEWAY_TLS_CERT=/certs/cert.pem  GATEWAY_TLS_KEY=/certs/key.pem
-      # and uncomment the certs volume below. Generate with:
+      # and uncomment the certs volume below. The container runs as uid 901,
+      # so make the mounted files readable:
+      #   chmod 644 certs/cert.pem certs/key.pem   (self-signed LAN key)
       #   npm run cert   (or scripts/make-cert.js)  -> ./certs/
       GATEWAY_TLS_CERT: ${GATEWAY_TLS_CERT:-}
       GATEWAY_TLS_KEY: ${GATEWAY_TLS_KEY:-}
@@ -51,9 +53,9 @@ services:
     # volumes:
     #   - ./certs:/certs:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/healthz',timeout=2)"]
+      test: ["CMD", "python", "/app/gateway/healthcheck.py"]
       interval: 30s
-      timeout: 3s
+      timeout: 4s
       start_period: 10s
       retries: 3
     networks: [voice]

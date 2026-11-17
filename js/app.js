@@ -320,6 +320,7 @@ LAC.app = (function (u) {
         });
       } else if (body.response) {
         /* gateway had no healthy TTS: browser speech synthesis speaks it */
+        self.toast('Gateway voice unavailable — using device speech', 'err');
         self.sm.set('speaking');
         self.audio.speak(body.response);
       }
@@ -397,6 +398,7 @@ LAC.app = (function (u) {
     }
     this._hold = true;
     this.els.ptt.className = 'active';
+    this.audio.unlockAudio();         // first-gesture audio unlock (Silk/mobile)
     this.audio.stopSpeech(true);      // cancel any playing speech (TTS too)
     this.transport.interrupt();       // cancels an active gateway turn, if any
     if (!this.audio.micAvailable() && !this.audio.micFailed()) {

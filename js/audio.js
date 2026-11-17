@@ -573,9 +573,62 @@ LAC.audio = (function (u) {
 
   /* ---------------- speech playback ---------------- */
 
-  /* v0.1: speech is simulated (no TTS yet). This method is the seam where
-   * the future Piper/Kokoro playback will attach — it receives a URL or
-   * blob URL of synthesized audio and analyses it if WebAudio allows. */
+  /* Call from a user gesture (PTT press): resumes the WebAudio context and
+   * primes the <audio> element so later programmatic playback is allowed
+   * on mobile autoplay policies (Silk/Chrome). */
+  AudioService.prototype.unlockAudio = function () {
+    try {
+      var ctx = this.ensureCtx();
+      if (ctx && ctx.state === 'suspended' && ctx.resume) {
+        ctx.resume();
+      }
+      if (ctx && !this._unlocked) {
+        var src = ctx.createBufferSource();
+        src.buffer = whiteNoiseBuffer(ctx, 0.005);
+        var g = ctx.createGain();
+        g.gain.value = 0.0001;                 // effectively silent
+        src.connect(g); g.connect(ctx.destination);
+        if (src.start) { src.start(0); }
+      }
+      var a = this._audioEl || (this._audioEl = new Audio());
+      a.muted = true;
+      if (a.play) {
+        var p = a.play();
+        if (p && typeof p.then === 'function') {
+          p.then(function () {}, function () {});
+        }
+      }
+      var self = this;
+      setTimeout(function () {
+        try { a.pause(); a.muted = false; } catch (e) {}
+      }, 150);
+      this._unlocked = true;
+    } catch (e) { /* unlock is best-effort */ }
+  };
+
+  /* Autoplay rejection: tell the user and replay on the next tap. */
+  AudioService.prototype._handlePlayBlock = function (url, onEnded) {
+    var self = this;
+    this._pendingUrl = url;
+    this._pendingEnded = onEnded || null;
+    if (this.bus) {
+      this.bus.emit('assistant.error', { message: 'Tap the screen once to enable sound' });
+    }
+    var retry = function () {
+      document.removeEventListener('touchstart', retry);
+      document.removeEventListener('mousedown', retry);
+      if (self._pendingUrl) {
+        var u = self._pendingUrl;
+        var cb = self._pendingEnded;
+        self._pendingUrl = null;
+        self._pendingEnded = null;
+        self.playSpeech(u, cb);
+      }
+    };
+    document.addEventListener('touchstart', retry);
+    document.addEventListener('mousedown', retry);
+  };
+
   AudioService.prototype.playSpeech = function (url, onEnded) {
     var self = this;
     this._speaking = true;
@@ -602,7 +655,10 @@ LAC.audio = (function (u) {
                 self._speechSourceIsReal = true;
               }
             } catch (e) { /* CORS/tainted: keep simulated envelope */ }
-          }, function () { /* autoplay blocked: envelope continues */ });
+          }, function () {
+            /* autoplay blocked: surface it, replay on next tap */
+            self._handlePlayBlock(url, onEnded);
+          });
         }
       } catch (e) { /* keep simulated */ }
     }
