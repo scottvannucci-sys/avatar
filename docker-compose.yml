@@ -107,6 +107,8 @@ services:
       MODEL_DIR: /models/qwen3-tts-12hz-1.7b-base
       TTS_DEVICE: cuda
       TTS_MIN_VRAM_MB: ${TTS_QWEN_MIN_VRAM_MB:-6000}
+      TTS_MAX_NEW_TOKENS: '512'
+      TTS_HARD_TIMEOUT_S: '90'
       PORT: "8101"
     volumes:
       - ${QWEN_MODEL_DIR_HOST:-/srv/models/qwen3-tts-12hz-1.7b-base}:/models/qwen3-tts-12hz-1.7b-base:ro
