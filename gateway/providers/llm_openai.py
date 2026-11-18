@@ -16,6 +16,7 @@ non-streaming path is the fallback when the server rejects `stream`.
 from __future__ import annotations
 
 import json
+import os
 from typing import AsyncIterator, List, Optional
 
 import httpx
@@ -62,13 +63,15 @@ class OpenAICompatLLM(LLMProvider):
     def models_seen(self) -> Optional[list]:
         return self._models_cache
 
-    def _body(self, messages: List[dict], stream: bool) -> dict:
+    def _body(self, messages: List[dict], stream: bool, turn=None) -> dict:
         body = {
             "model": self.model,
             "messages": messages,
             "stream": stream,
             "temperature": 0.7,
-            "max_tokens": 1024,
+            "max_tokens": max(32, int(os.environ.get("VOICE_MAX_TOKENS", "256")))
+                          if turn is not None and getattr(turn, "source", "") == "voice"
+                          else 1024,
         }
         if self.reasoning_effort:
             body["reasoning_effort"] = self.reasoning_effort
@@ -77,7 +80,7 @@ class OpenAICompatLLM(LLMProvider):
     async def stream(self, messages: List[dict], turn) -> AsyncIterator[LlmChunk]:
         if turn is not None and turn.is_cancelled:
             return
-        body = self._body(messages, True)
+        body = self._body(messages, True, turn)
         url = self.base_url + "/chat/completions"
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_s, connect=10.0)) as c:
@@ -115,7 +118,7 @@ class OpenAICompatLLM(LLMProvider):
 
     async def complete(self, messages: List[dict], turn) -> str:
         """Non-streaming convenience (used as fallback + by tests)."""
-        body = self._body(messages, False)
+        body = self._body(messages, False, turn)
         try:
             async with httpx.AsyncClient(timeout=self.timeout_s) as c:
                 r = await c.post(self.base_url + "/chat/completions", json=body,

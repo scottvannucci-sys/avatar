@@ -223,11 +223,14 @@ LAC.ws = (function (u) {
     } else {
       return;
     }
+    this._requestSeq = (this._requestSeq || 0) + 1;
+    var requestSeq = this._requestSeq;
     var xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/turn', true);
     if (this.deviceId) { xhr.setRequestHeader('X-Device-Id', this.deviceId); }
     if (this.token) { xhr.setRequestHeader('Authorization', 'Bearer ' + this.token); }
     xhr.onload = function () {
+      if (requestSeq !== self._requestSeq) { return; }
       var body = null;
       try { body = JSON.parse(xhr.responseText); } catch (e) {}
       if (xhr.status !== 200 || !body) {
@@ -242,6 +245,7 @@ LAC.ws = (function (u) {
       if (self.bus) { self.bus.emit('assistant.turn_result', body); }
     };
     xhr.onerror = function () {
+      if (requestSeq !== self._requestSeq) { return; }
       if (self.bus) {
         self.bus.emit('assistant.error', { message: 'gateway unreachable' });
         self.bus.emit('assistant.state_changed', { state: 'idle' });

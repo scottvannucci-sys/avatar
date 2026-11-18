@@ -290,7 +290,9 @@ LAC.app = (function (u) {
     bus.on('assistant.audio_finished', function (d) {
       /* speech really ended (TTS onend / murmur expiry / client playback):
        * stop the envelope and return to idle */
-      if (d && d.source === 'speech') {
+      if (d && d.source === 'speech' && !d.serverOnly) {
+        /* Ignore server completion hints while local audio is still playing. */
+        if (d.client && self.audio.isSpeaking()) { return; }
         self.audio.stopSpeech(false);
         if (self.sm.current === 'speaking') {
           if (self._idleTimer) { clearTimeout(self._idleTimer); }
@@ -313,7 +315,7 @@ LAC.app = (function (u) {
         self.sm.set('speaking');
         self.audio.playSpeech(url, function () {
           /* playback actually finished: tell the gateway + return to idle */
-          self.bus.emit('assistant.audio_finished', { source: 'speech' });
+          /* playSpeech already emits the local finished event. */
           if (self.transport.sendHint) {
             self.transport.sendHint({ audio_finished: true, turn_id: body.turn_id });
           }

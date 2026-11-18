@@ -645,9 +645,18 @@ LAC.audio = (function (u) {
     if (url) {
       try {
         var a = this._audioEl || (this._audioEl = new Audio());
+        var seq = this._playSeq;
+        a.pause();
+        a.onended = null;
+        a.onerror = null;
         a.src = url;
-        a.onended = function () { self.stopSpeech(true); if (onEnded) { onEnded(); } };
+        a.onended = function () {
+          if (seq !== self._playSeq) { return; }
+          self.stopSpeech(true);
+          if (onEnded) { onEnded(); }
+        };
         a.onerror = function () {
+          if (seq !== self._playSeq) { return; }
           if (self.bus) {
             self.bus.emit('assistant.error', { message: 'Speech audio failed to load (check gateway logs)' });
           }
@@ -663,9 +672,16 @@ LAC.audio = (function (u) {
              * if the AudioContext is suspended (mobile autoplay policies,
              * e.g. Silk), playback advances silently with NO sound. Direct
              * element output is bulletproof; visuals use the envelope. */
-          }, function () {
-            /* autoplay blocked: surface it, replay on next tap */
-            self._handlePlayBlock(url, onEnded);
+          }, function (err) {
+            if (seq !== self._playSeq) { return; }
+            /* Only retry on gesture-related rejection; report other failures. */
+            if (err && err.name === 'NotAllowedError') {
+              self._handlePlayBlock(url, onEnded);
+            } else if (self.bus) {
+              self.bus.emit('assistant.error', { message: 'Audio playback failed: ' + ((err && err.message) || 'unknown error') });
+              self.stopSpeech(true);
+              if (onEnded) { onEnded(); }
+            }
           });
         }
       } catch (e) { /* keep simulated */ }
