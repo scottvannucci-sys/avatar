@@ -3,6 +3,7 @@ health-checked, preference-ordered access. The only place that knows which
 concrete providers exist."""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -28,6 +29,10 @@ class Registry:
         self._tts_chain: List[Tuple[str, TTSProvider]] = []
         self._llm: Optional[LLMProvider] = None
         self._agent: Optional[AgentProvider] = None
+        # One synthesis at a time per worker: concurrent generate() calls on
+        # the same model instance wedge the worker permanently (observed on
+        # the LAN Qwen worker). Turns, warmup and keep-warm all use these.
+        self._tts_gates: Dict[str, asyncio.Lock] = {}
         self.build()
 
     # ------------------------------------------------------------------
@@ -62,6 +67,9 @@ class Registry:
             self._tts_chain.append(
                 ("fish", tts_for("fish", s.tts_fish_url, s.tts_fish_contract,
                                  s.tts_fish_model, s.tts_fish_language)))
+        for name, _ in self._tts_chain:
+            if name not in self._tts_gates:
+                self._tts_gates[name] = asyncio.Lock()
         try:
             if s.piper_bin and s.piper_voice:
                 self._tts_chain.append(("piper", PiperTTS(s.piper_bin, s.piper_voice)))
@@ -111,6 +119,12 @@ class Registry:
         if provider_name == "qwen":
             return self._qwen_voice
         return device_voice or "default"
+
+    def tts_gate(self, name: str) -> asyncio.Lock:
+        """Per-worker serialization lock for synthesis."""
+        if name not in self._tts_gates:
+            self._tts_gates[name] = asyncio.Lock()
+        return self._tts_gates[name]
 
     async def first_healthy_tts(self) -> Optional[Tuple[str, TTSProvider]]:
         for name, prov in self._tts_chain:

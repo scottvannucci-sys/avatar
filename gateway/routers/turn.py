@@ -265,15 +265,34 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
 
     try:
         picked = await registry.first_healthy_tts()
-        if picked is not None and not turn.is_cancelled:
+        if picked is None or turn.is_cancelled:
+            tts_stage.done(False, "no healthy tts provider")
+        else:
             name, provider = picked
             voice = registry.voice_for(name, session.device.voice or "default")
-            result = await provider.synthesize(speech_text(reply), voice=voice, turn=turn)
-            _cache_audio(turn.id, result.audio, result.content_type, result.provider)
-            audio_url = "/api/turn/%s/audio" % turn.id
-            tts_stage.done(True, "provider=%s %.1fs" % (name, result.synthesis_s))
-        else:
-            tts_stage.done(False, "no healthy tts provider")
+            gate = registry.tts_gate(name)
+            import asyncio
+            try:
+                # Serialize per worker AND bound the wait: if another
+                # synthesis holds the worker, the browser voice fallback
+                # takes over rather than hanging the turn.
+                await asyncio.wait_for(gate.acquire(), timeout=20.0)
+            except asyncio.TimeoutError:
+                tts_stage.done(False, "tts busy (synthesis in flight); using browser voice")
+            else:
+                try:
+                    if turn.is_cancelled:
+                        tts_stage.done(False, "cancelled")
+                    else:
+                        result = await provider.synthesize(
+                            speech_text(reply), voice=voice, turn=turn)
+                        _cache_audio(turn.id, result.audio, result.content_type,
+                                     result.provider)
+                        audio_url = "/api/turn/%s/audio" % turn.id
+                        tts_stage.done(True, "provider=%s %.1fs"
+                                       % (name, result.synthesis_s))
+                finally:
+                    gate.release()
     except ProviderNotConfigured as e:
         tts_stage.done(False, str(e))
     except (ProviderUnavailable, ProviderError) as e:

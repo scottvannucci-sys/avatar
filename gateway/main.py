@@ -44,18 +44,19 @@ async def _warmup_tts():
             await asyncio.sleep(10)
             continue
         name, provider = picked
-        # single-threaded warmup task: safe to widen the timeout temporarily
+        gate = reg.tts_gate(name)
         old_timeout = getattr(provider, "timeout_s", None)
         try:
-            if old_timeout is not None:
-                provider.timeout_s = warm_timeout
-            t0 = _time.time()
-            # use the provider's mapped voice (qwen only accepts its
-            # configured reference voice id, e.g. "assistant")
-            voice = reg.voice_for(name, "default")
-            result = await provider.synthesize("Gateway online.", voice=voice)
-            log(log_main, "info", "tts warmed", provider=name,
-                warmup_s=round(_time.time() - t0, 1), bytes=len(result.audio))
+            async with gate:
+                if old_timeout is not None:
+                    provider.timeout_s = warm_timeout
+                t0 = _time.time()
+                # use the provider's mapped voice (qwen only accepts its
+                # configured reference voice id, e.g. "assistant")
+                voice = reg.voice_for(name, "default")
+                result = await provider.synthesize("Gateway online.", voice=voice)
+                log(log_main, "info", "tts warmed", provider=name,
+                    warmup_s=round(_time.time() - t0, 1), bytes=len(result.audio))
         except Exception as e:
             log(log_main, "warning", "tts warmup failed", provider=name, error=str(e))
         finally:
@@ -82,15 +83,19 @@ async def _keepwarm_tts():
         if picked is None:
             continue
         name, provider = picked
+        gate = reg.tts_gate(name)
+        if gate.locked():
+            continue          # a real synthesis is in flight: model is warm
         old_timeout = getattr(provider, "timeout_s", None)
         try:
-            if old_timeout is not None:
-                provider.timeout_s = warm_timeout
-            t0 = _time.time()
-            voice = reg.voice_for(name, "default")
-            await provider.synthesize("Still here.", voice=voice)
-            log(log_main, "debug", "tts keepwarm ok", provider=name,
-                elapsed_s=round(_time.time() - t0, 1))
+            async with gate:
+                if old_timeout is not None:
+                    provider.timeout_s = warm_timeout
+                t0 = _time.time()
+                voice = reg.voice_for(name, "default")
+                await provider.synthesize("Still here.", voice=voice)
+                log(log_main, "debug", "tts keepwarm ok", provider=name,
+                    elapsed_s=round(_time.time() - t0, 1))
         except Exception as e:
             log(log_main, "warning", "tts keepwarm failed", provider=name, error=str(e))
         finally:
