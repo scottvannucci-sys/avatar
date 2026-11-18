@@ -321,10 +321,9 @@ LAC.app = (function (u) {
           }
         });
       } else if (body.response) {
-        /* gateway had no healthy TTS: browser speech synthesis speaks it */
-        self.toast('Gateway voice unavailable — using device speech', 'err');
-        self.sm.set('speaking');
-        self.audio.speak(body.response);
+        /* Never silently substitute the tablet's browser voice for Qwen. */
+        self.toast('Qwen voice unavailable — check gateway TTS logs', 'err');
+        self.sm.set('idle');
       }
     });
 

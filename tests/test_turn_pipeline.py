@@ -24,7 +24,7 @@ def test_text_turn_full_pipeline(client):
 
     evs = session_envelopes(client)
     seq_states = [e.payload.get("state") for e in _events_of(evs, "assistant.state_changed")]
-    assert seq_states == ["thinking", "speaking"]
+    assert seq_states == ["thinking", "idle"]
     transcripts = _events_of(evs, "assistant.transcript")
     assert transcripts[0].payload["text"] == "are the lights on?"
     assert transcripts[0].payload["role"] == "user"
@@ -106,7 +106,7 @@ def test_llm_failure_path(client):
     assert r.status_code in (501, 502)               # no llm configured here -> 501
 
 
-def test_tts_failure_falls_back_to_browser(client):
+def test_tts_failure_does_not_fall_back_to_browser(client):
     tts = FakeTTS(healthy=False)
     install_fakes(tts_chain=[("fake", tts)], llm=FakeLLM(reply="hello"))
     r = client.post("/api/turn/text", json={"text": "hi"},
@@ -115,7 +115,8 @@ def test_tts_failure_falls_back_to_browser(client):
     assert r.json()["audio_url"] is None
     evs = session_envelopes(client, "dev")
     started = [e for e in evs if e.event == "assistant.audio_started"]
-    assert started and started[0].payload["provider"] == "browser"
+    assert not started
+    assert any(e.event == "assistant.error" for e in evs)
 
 
 def test_new_turn_cancels_previous(client):

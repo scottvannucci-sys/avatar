@@ -276,9 +276,9 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
                 # Serialize per worker AND bound the wait: if another
                 # synthesis holds the worker, the browser voice fallback
                 # takes over rather than hanging the turn.
-                await asyncio.wait_for(gate.acquire(), timeout=20.0)
+                await asyncio.wait_for(gate.acquire(), timeout=s.tts_timeout_s)
             except asyncio.TimeoutError:
-                tts_stage.done(False, "tts busy (synthesis in flight); using browser voice")
+                tts_stage.done(False, "tts busy (synthesis in flight)")
             else:
                 try:
                     if turn.is_cancelled:
@@ -302,11 +302,16 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
         turns.finish(turn.id, "cancelled")
         return JSONResponse({"turn_id": turn.id, "cancelled": True})
 
-    emit("assistant.state_changed", {"state": "speaking"})
-    emit("assistant.audio_started", {
-        "source": "speech", "url": audio_url,
-        "provider": _AUDIO_CACHE.get(turn.id, (None, None, "browser", 0))[2] if audio_url else "browser",
-    })
+    if audio_url is None:
+        log_turn.warning("voice synthesis unavailable; no browser fallback", extra={"turn_id": turn.id})
+        emit("assistant.error", {"message": "Qwen voice generation unavailable; check gateway TTS logs", "turn_id": turn.id})
+
+    emit("assistant.state_changed", {"state": "speaking" if audio_url else "idle"})
+    if audio_url:
+        emit("assistant.audio_started", {
+            "source": "speech", "url": audio_url,
+            "provider": _AUDIO_CACHE[turn.id][2],
+        })
 
     turns.finish(turn.id, "done")
     total_ms = round((time.time() - turn.created) * 1000, 1)
