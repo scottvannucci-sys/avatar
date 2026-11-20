@@ -77,6 +77,8 @@ async def ws_endpoint(ws: WebSocket):
                 if frame.last_seq is not None:
                     missed = session.replay_after(frame.last_seq)
                     for env in missed:
+                        if env.event in ("assistant.audio_segment", "assistant.audio_segments_done"):
+                            continue  # Never replay transient audio instructions.
                         await ws.send_json(env.client_view())
                     log(log_ws, "info", "replay", device_id=device_id,
                         count=len(missed), after_seq=frame.last_seq)
