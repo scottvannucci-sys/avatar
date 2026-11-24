@@ -11,3 +11,13 @@ __pycache__/
 data/
 *.log
 .env
+=
+\[internal]
+CACHED
+exporting
+naming
+reading
+resolve
+resolving
+transferring
+unpacking
