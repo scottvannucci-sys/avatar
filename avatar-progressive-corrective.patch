@@ -1,0 +1,147 @@
+--- a/gateway/routers/turn.py
++++ b/gateway/routers/turn.py
+@@ -373,6 +373,7 @@
+         "response": reply,
+         "audio_url": audio_url,
+         "progressive_audio": bool(segment_count),
++        "segment_count": segment_count,
+         "first_segment_ms": first_segment_ms,
+         "timings": turn.timings() + [{"stage": "total", "ms": total_ms, "ok": True, "detail": ""}],
+     })
+--- a/public/js/app.js
++++ b/public/js/app.js
+@@ -311,7 +311,34 @@
+      * + (when server TTS is healthy) a playable audio url */
+     bus.on('assistant.turn_result', function (body) {
+       if (!body) { return; }
+-      if (body.progressive_audio) { return; }
++      if (body.progressive_audio) {
++        /* HTTP recovery: WS events can be missed during tablet reconnect. */
++        if (body.turn_id && self._progressiveCompletedTurn !== body.turn_id) {
++          var count = Number(body.segment_count);
++          if (count > 0 && count <= 32) {
++            if (self._progressiveTurn !== body.turn_id) {
++              self._progressiveTurn = body.turn_id;
++              self.audio.beginSegmentQueue(body.turn_id, function () {
++                if (self._progressiveTurn !== body.turn_id) { return; }
++                self._progressiveCompletedTurn = body.turn_id;
++                self._progressiveTurn = null;
++                if (self.transport.sendHint) {
++                  self.transport.sendHint({ audio_finished: true, turn_id: body.turn_id });
++                }
++              });
++              self.sm.set('speaking');
++            }
++            for (var i = 0; i < count; i++) {
++              var url = '/api/turn/' + encodeURIComponent(body.turn_id) + '/audio/' + i;
++              url += '?device=' + encodeURIComponent(self.transport.deviceId || '');
++              if (self.transport.token) { url += '&token=' + encodeURIComponent(self.transport.token); }
++              self.audio.addSpeechSegment(body.turn_id, i, url);
++            }
++            self.audio.finishSegmentQueue(body.turn_id, count);
++          }
++        }
++        return;
++      }
+       if (body.audio_url) {
+         var url = body.audio_url;
+         var sep = url.indexOf('?') >= 0 ? '&' : '?';
+@@ -336,10 +363,11 @@
+       if (!d || !d.turn_id || !d.url) { return; }
+       /* Index zero begins a new queue; never revive an old turn via replay. */
+       if (d.index === 0) {
+-        if (self._progressiveTurn === d.turn_id) { return; }
++        if (self._progressiveTurn === d.turn_id || self._progressiveCompletedTurn === d.turn_id) { return; }
+         self._progressiveTurn = d.turn_id;
+         self.audio.beginSegmentQueue(d.turn_id, function () {
+           if (self._progressiveTurn !== d.turn_id) { return; }
++          self._progressiveCompletedTurn = d.turn_id;
+           self._progressiveTurn = null;
+           if (self.transport.sendHint) {
+             self.transport.sendHint({ audio_finished: true, turn_id: d.turn_id });
+--- a/public/js/audio.js
++++ b/public/js/audio.js
+@@ -609,7 +609,7 @@
+   /* Autoplay rejection: tell the user and replay on the next tap.
+    * Guarded by a playback sequence number so a stale pending answer can
+    * never hijack a newer turn's tap. */
+-  AudioService.prototype._handlePlayBlock = function (url, onEnded) {
++  AudioService.prototype._handlePlayBlock = function (url, onEnded, intermediate, onFailed) {
+     var self = this;
+     var seq = this._playSeq;
+     this._pendingUrl = url;
+@@ -626,14 +626,14 @@
+         var cb = self._pendingEnded;
+         self._pendingUrl = null;
+         self._pendingEnded = null;
+-        self.playSpeech(u, cb);
++        self.playSpeech(u, cb, intermediate, onFailed);
+       }
+     };
+     document.addEventListener('touchstart', retry);
+     document.addEventListener('mousedown', retry);
+   };
+ 
+-  AudioService.prototype.playSpeech = function (url, onEnded, intermediate) {
++  AudioService.prototype.playSpeech = function (url, onEnded, intermediate, onFailed) {
+     var self = this;
+     this._playSeq = (this._playSeq || 0) + 1;
+     /* a newer play cancels any stale tap-retry */
+@@ -652,7 +652,7 @@
+         a.src = url;
+         a.onended = function () {
+           if (seq !== self._playSeq) { return; }
+-          self.stopSpeech(!intermediate);
++          if (!intermediate) { self.stopSpeech(true); }
+           if (onEnded) { onEnded(); }
+         };
+         a.onerror = function () {
+@@ -660,8 +660,9 @@
+           if (self.bus) {
+             self.bus.emit('assistant.error', { message: 'Speech audio failed to load (check gateway logs)' });
+           }
+-          self.stopSpeech(!intermediate);
+-          if (onEnded) { onEnded(); }
++          self.stopSpeech(true);
++          if (onFailed) { onFailed(); }
++          else if (onEnded) { onEnded(); }
+         };
+         var p = a.play();
+         if (p && typeof p.then === 'function') {
+@@ -676,15 +677,20 @@
+             if (seq !== self._playSeq) { return; }
+             /* Only retry on gesture-related rejection; report other failures. */
+             if (err && err.name === 'NotAllowedError') {
+-              self._handlePlayBlock(url, onEnded);
++              self._handlePlayBlock(url, onEnded, intermediate, onFailed);
+             } else if (self.bus) {
+               self.bus.emit('assistant.error', { message: 'Audio playback failed: ' + ((err && err.message) || 'unknown error') });
+               self.stopSpeech(true);
+-              if (onEnded) { onEnded(); }
++              if (onFailed) { onFailed(); }
++              else if (onEnded) { onEnded(); }
+             }
+           });
+         }
+-      } catch (e) { /* keep simulated */ }
++      } catch (e) {
++        if (this.bus) { this.bus.emit('assistant.error', { message: 'Audio element error: ' + e.message }); }
++        this.stopSpeech(true);
++        if (onFailed) { onFailed(); }
++      }
+     }
+   };
+ 
+@@ -735,7 +741,11 @@
+       if (self._segmentQueue !== q) { return; }
+       q.playing = false;
+       self._pumpSegmentQueue();
+-    }, true);
++    }, true, function () {
++      if (self._segmentQueue !== q) { return; }
++      self.cancelSegmentQueue();
++      if (self.bus) { self.bus.emit('assistant.error', { message: 'Progressive speech stopped: segment ' + (q.next - 1) + ' failed' }); }
++    });
+   };
+ 
+   /* Synthetic speech: run envelope for `seconds` (mock conversation).

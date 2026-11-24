@@ -18,7 +18,7 @@ services:
     container_name: ai-voice-gateway
     restart: unless-stopped
     ports:
-      - "${GATEWAY_PORT:-8090}:8090"
+      - "0.0.0.0:8090:8090"
     environment:
       GATEWAY_PORT: "8090"
       AUTH_TOKENS: ${AUTH_TOKENS:-}
@@ -42,6 +42,7 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_SYSTEM_PROMPT: ${LLM_SYSTEM_PROMPT:-}
       VOICE_MAX_TOKENS: ${VOICE_MAX_TOKENS:-256}
+      VOICE_PROGRESSIVE_TTS: ${VOICE_PROGRESSIVE_TTS:-0}
       ULA_BASE_URL: ${ULA_BASE_URL:-}
       ULA_API_KEY: ${ULA_API_KEY:-}
       TRANSCRIPT_RETENTION: ${TRANSCRIPT_RETENTION:-memory}
@@ -51,8 +52,8 @@ services:
       TTS_KEEPWARM_S: ${TTS_KEEPWARM_S:-90}
       TTS_WARMUP_TIMEOUT_S: ${TTS_WARMUP_TIMEOUT_S:-420}
       TTS_TIMEOUT_S: ${TTS_TIMEOUT_S:-300}
-    # volumes:
-    #   - ./certs:/certs:ro
+    volumes:
+      - ./certs:/certs:ro
     healthcheck:
       test: ["CMD", "python", "/app/gateway/healthcheck.py"]
       interval: 30s
@@ -87,7 +88,7 @@ services:
               count: 1
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8100/healthz',timeout=3)"]
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://0.0.0.0:8100/healthz',timeout=3)"]
       interval: 30s
       timeout: 5s
       start_period: 120s
@@ -120,7 +121,7 @@ services:
               count: 1
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8101/healthz',timeout=3)"]
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://0.0.0.0:8101/healthz',timeout=3)"]
       interval: 30s
       timeout: 5s
       start_period: 180s
@@ -151,7 +152,7 @@ services:
               count: 1
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8102/healthz',timeout=3)"]
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://0.0.0.0:8102/healthz',timeout=3)"]
       interval: 30s
       timeout: 5s
       start_period: 180s

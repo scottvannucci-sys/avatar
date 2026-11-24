@@ -288,6 +288,10 @@ LAC.app = (function (u) {
     });
 
     bus.on('assistant.audio_finished', function (d) {
+      if (d && d.cancelled && d.turn_id && self._progressiveTurn === d.turn_id) {
+        self._progressiveTurn = null;
+        self.audio.cancelSegmentQueue();
+      }
       /* speech really ended (TTS onend / murmur expiry / client playback):
        * stop the envelope and return to idle */
       if (d && d.source === 'speech' && !d.serverOnly) {
@@ -307,6 +311,40 @@ LAC.app = (function (u) {
      * + (when server TTS is healthy) a playable audio url */
     bus.on('assistant.turn_result', function (body) {
       if (!body) { return; }
+        self.toast(
+          'TURN DEBUG: progressive=' + body.progressive_audio +
+          ' segments=' + body.segment_count +
+          ' turn=' + body.turn_id,
+          'info'
+        );
+      if (body.progressive_audio) {
+        /* HTTP recovery: WS events can be missed during tablet reconnect. */
+        if (body.turn_id && self._progressiveCompletedTurn !== body.turn_id) {
+          var count = Number(body.segment_count);
+          if (count > 0 && count <= 256) {
+            if (self._progressiveTurn !== body.turn_id) {
+              self._progressiveTurn = body.turn_id;
+              self.audio.beginSegmentQueue(body.turn_id, function () {
+                if (self._progressiveTurn !== body.turn_id) { return; }
+                self._progressiveCompletedTurn = body.turn_id;
+                self._progressiveTurn = null;
+                if (self.transport.sendHint) {
+                  self.transport.sendHint({ audio_finished: true, turn_id: body.turn_id });
+                }
+              });
+              self.sm.set('speaking');
+            }
+            for (var i = 0; i < count; i++) {
+              var url = '/api/turn/' + encodeURIComponent(body.turn_id) + '/audio/' + i;
+              url += '?device=' + encodeURIComponent(self.transport.deviceId || '');
+              if (self.transport.token) { url += '&token=' + encodeURIComponent(self.transport.token); }
+              self.audio.addSpeechSegment(body.turn_id, i, url);
+            }
+            self.audio.finishSegmentQueue(body.turn_id, count);
+          }
+        }
+        return;
+      }
       if (body.audio_url) {
         var url = body.audio_url;
         var sep = url.indexOf('?') >= 0 ? '&' : '?';
@@ -324,6 +362,36 @@ LAC.app = (function (u) {
         /* Never silently substitute the tablet's browser voice for Qwen. */
         self.toast('Qwen voice unavailable — check gateway TTS logs', 'err');
         self.sm.set('idle');
+      }
+    });
+
+    bus.on('assistant.audio_segment', function (d) {
+      if (!d || !d.turn_id || !d.url) { return; }
+      /* Index zero begins a new queue; never revive an old turn via replay. */
+      if (d.index === 0) {
+        if (self._progressiveTurn === d.turn_id || self._progressiveCompletedTurn === d.turn_id) { return; }
+        self._progressiveTurn = d.turn_id;
+        self.audio.beginSegmentQueue(d.turn_id, function () {
+          if (self._progressiveTurn !== d.turn_id) { return; }
+          self._progressiveCompletedTurn = d.turn_id;
+          self._progressiveTurn = null;
+          if (self.transport.sendHint) {
+            self.transport.sendHint({ audio_finished: true, turn_id: d.turn_id });
+          }
+        });
+        self.sm.set('speaking');
+      }
+      if (self._progressiveTurn !== d.turn_id) { return; }
+      var url = d.url;
+      url += (url.indexOf('?') >= 0 ? '&' : '?') +
+        'device=' + encodeURIComponent(self.transport.deviceId || '');
+      if (self.transport.token) { url += '&token=' + encodeURIComponent(self.transport.token); }
+      self.audio.addSpeechSegment(d.turn_id, d.index, url);
+    });
+
+    bus.on('assistant.audio_segments_done', function (d) {
+      if (d && self._progressiveTurn === d.turn_id) {
+        self.audio.finishSegmentQueue(d.turn_id, d.count);
       }
     });
 
@@ -400,6 +468,8 @@ LAC.app = (function (u) {
     this._hold = true;
     this.els.ptt.className = 'active';
     this.audio.unlockAudio();         // first-gesture audio unlock (Silk/mobile)
+    this._progressiveTurn = null;
+    this.audio.cancelSegmentQueue();
     this.audio.stopSpeech(true);      // cancel any playing speech (TTS too)
     this.transport.interrupt();       // cancels an active gateway turn, if any
     if (!this.audio.micAvailable() && !this.audio.micFailed()) {

@@ -30,6 +30,7 @@ LAC.events = (function () {
     'assistant.connected', 'assistant.disconnected', 'assistant.state_changed',
     'assistant.transcript', 'assistant.response', 'assistant.audio_started',
     'assistant.audio_level', 'assistant.audio_finished', 'assistant.error',
+    'assistant.audio_segment', 'assistant.audio_segments_done',
     'agent.task_started', 'agent.task_progress', 'agent.task_completed',
     'agent.task_failed'
   ];

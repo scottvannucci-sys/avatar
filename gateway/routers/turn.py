@@ -19,6 +19,8 @@ device auto-cancels the previous active one; the LLM stream and TTS checks
 from __future__ import annotations
 
 import logging
+import os
+import re
 import time
 from typing import Dict, Optional, Tuple
 
@@ -54,6 +56,91 @@ def _cache_audio(turn_id: str, audio: bytes, content_type: str, provider: str) -
             for k, _ in oldest:
                 _AUDIO_CACHE.pop(k, None)
     _AUDIO_CACHE[turn_id] = (audio, content_type, provider, now)
+
+
+
+def _trim_segment_silence(audio: bytes, content_type: str) -> bytes:
+    """Conservatively trim PCM WAV boundary silence for progressive TTS."""
+    if os.environ.get("VOICE_TRIM_SILENCE", "1").lower() in ("0", "false", "no"):
+        return audio
+
+    if "wav" not in (content_type or "").lower():
+        return audio
+
+    try:
+        import io
+        import wave
+        import math
+        from array import array
+
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            if wav.getcomptype() != "NONE" or wav.getnchannels() != 1:
+                return audio
+            if wav.getsampwidth() != 2:
+                return audio
+
+            rate = wav.getframerate()
+            frames = wav.getnframes()
+            pcm = wav.readframes(frames)
+
+        if rate <= 0 or frames < rate // 2:
+            return audio
+
+        samples = array("h")
+        samples.frombytes(pcm)
+
+        # The gateway runs on little-endian Linux.
+        import sys
+        if sys.byteorder != "little":
+            samples.byteswap()
+
+        window = max(1, rate // 100)  # 10 ms
+        threshold = 0.015
+
+        levels = []
+        for start in range(0, len(samples), window):
+            block = samples[start:start + window]
+            if not block:
+                break
+            rms = math.sqrt(sum(s * s for s in block) / len(block)) / 32768.0
+            levels.append(rms)
+
+        active = [i for i, level in enumerate(levels) if level > threshold]
+        if not active:
+            return audio
+
+        keep_lead = int(rate * 0.030)
+        keep_tail = int(rate * 0.060)
+
+        first = active[0] * window
+        last = min(len(samples), (active[-1] + 1) * window)
+
+        start = max(0, first - keep_lead)
+        end = min(len(samples), last + keep_tail)
+
+        if end <= start or end - start < rate // 4:
+            return audio
+
+        if start == 0 and end == len(samples):
+            return audio
+
+        trimmed = samples[start:end]
+
+        if sys.byteorder != "little":
+            trimmed.byteswap()
+
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(rate)
+            wav.writeframes(trimmed.tobytes())
+
+        return output.getvalue()
+
+    except Exception:
+        log_turn.exception("segment silence trimming failed; preserving original WAV")
+        return audio
 
 
 @router.post("")
@@ -252,16 +339,70 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
         t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)   # [text](url) -> text
         t = re.sub(r"\s*\n+\s*", " ", t)
         t = t.strip()
-        cap = 320
-        if len(t) > cap:
-            cut = t[:cap]
-            best = -1
-            for sep in (". ", "! ", "? "):
-                idx = cut.rfind(sep)
-                if idx > best:
-                    best = idx
-            t = (cut[:best + 1] if best > 40 else cut.rstrip()) + " …"
         return t
+
+    progressive = os.environ.get("VOICE_PROGRESSIVE_TTS", "0").lower() in ("1", "true", "yes")
+    segment_count = 0
+    first_segment_ms = None
+
+    def split_speech(value: str):
+        """Prefer complete sentences for natural progressive TTS."""
+        value = speech_text(value)
+        if not value:
+            return []
+
+        target = 200
+        max_length = 300
+        parts = []
+        current = ""
+
+        def append_piece(piece):
+            nonlocal current
+            piece = piece.strip()
+            if not piece:
+                return
+
+            if current and len(current) + 1 + len(piece) > target:
+                parts.append(current)
+                current = ""
+
+            current = (current + " " + piece).strip()
+
+        sentences = re.split(r"(?<=[.!?])\s+", value)
+
+        for sentence in sentences:
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+
+            if len(sentence) <= max_length:
+                append_piece(sentence)
+                continue
+
+            # Long sentences: prefer natural clause boundaries.
+            clauses = re.split(r"(?<=[,;:])\s+", sentence)
+
+            for clause in clauses:
+                clause = clause.strip()
+                if not clause:
+                    continue
+
+                # Exceptionally long clauses need a word-boundary fallback.
+                while len(clause) > max_length:
+                    cut = clause.rfind(" ", 0, max_length + 1)
+                    if cut < 50:
+                        cut = max_length
+
+                    append_piece(clause[:cut])
+                    clause = clause[cut:].strip()
+
+                if clause:
+                    append_piece(clause)
+
+        if current:
+            parts.append(current)
+
+        return parts
 
     try:
         picked = await registry.first_healthy_tts()
@@ -284,13 +425,37 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
                     if turn.is_cancelled:
                         tts_stage.done(False, "cancelled")
                     else:
-                        result = await provider.synthesize(
-                            speech_text(reply), voice=voice, turn=turn)
-                        _cache_audio(turn.id, result.audio, result.content_type,
-                                     result.provider)
-                        audio_url = "/api/turn/%s/audio" % turn.id
-                        tts_stage.done(True, "provider=%s %.1fs"
-                                       % (name, result.synthesis_s))
+                        if progressive:
+                            for index, part in enumerate(split_speech(reply)):
+                                if turn.is_cancelled:
+                                    break
+                                result = await provider.synthesize(part, voice=voice, turn=turn)
+                                if turn.is_cancelled:
+                                    break
+                                key = "%s_segment_%d" % (turn.id, index)
+                                segment_audio = _trim_segment_silence(
+                                    result.audio, result.content_type)
+                                _cache_audio(key, segment_audio, result.content_type, result.provider)
+                                segment_count += 1
+                                if first_segment_ms is None:
+                                    first_segment_ms = round((time.time() - turn.created) * 1000, 1)
+                                emit("assistant.audio_segment", {
+                                    "index": index,
+                                    "url": "/api/turn/%s/audio/%d" % (turn.id, index),
+                                })
+                            if segment_count:
+                                tts_stage.done(True, "provider=%s segments=%d" % (name, segment_count))
+                            else:
+                                tts_stage.done(False, "no segments generated")
+                        else:
+                            result = await provider.synthesize(
+                                speech_text(reply), voice=voice, turn=turn)
+                            if not turn.is_cancelled:
+                                _cache_audio(turn.id, result.audio, result.content_type,
+                                             result.provider)
+                                audio_url = "/api/turn/%s/audio" % turn.id
+                            tts_stage.done(True, "provider=%s %.1fs"
+                                           % (name, result.synthesis_s))
                 finally:
                     gate.release()
     except ProviderNotConfigured as e:
@@ -302,27 +467,34 @@ async def _pipeline(session, turn, raw_audio: Optional[bytes], content_type: str
         turns.finish(turn.id, "cancelled")
         return JSONResponse({"turn_id": turn.id, "cancelled": True})
 
-    if audio_url is None:
+    if audio_url is None and not segment_count:
         log_turn.warning("voice synthesis unavailable; no browser fallback", extra={"turn_id": turn.id})
         emit("assistant.error", {"message": "Qwen voice generation unavailable; check gateway TTS logs", "turn_id": turn.id})
 
-    emit("assistant.state_changed", {"state": "speaking" if audio_url else "idle"})
+    if segment_count and not turn.is_cancelled:
+        emit("assistant.audio_segments_done", {"count": segment_count})
+    emit("assistant.state_changed", {"state": "speaking" if (audio_url or segment_count) else "idle"})
     if audio_url:
         emit("assistant.audio_started", {
             "source": "speech", "url": audio_url,
             "provider": _AUDIO_CACHE[turn.id][2],
         })
 
-    turns.finish(turn.id, "done")
+    # Keep progressive turns active until browser confirms final playback.
+    if not segment_count:
+        turns.finish(turn.id, "done")
     total_ms = round((time.time() - turn.created) * 1000, 1)
     from ..log import log
     log(log_turn, "info", "turn complete", turn_id=turn.id, device_id=device_id,
-        total_ms=total_ms, timings=turn.timings())
+        total_ms=total_ms, first_segment_ms=first_segment_ms, timings=turn.timings())
     return JSONResponse({
         "turn_id": turn.id,
         "transcript": user_text,
         "response": reply,
         "audio_url": audio_url,
+        "progressive_audio": bool(segment_count),
+        "segment_count": segment_count,
+        "first_segment_ms": first_segment_ms,
         "timings": turn.timings() + [{"stage": "total", "ms": total_ms, "ok": True, "detail": ""}],
     })
 
@@ -339,6 +511,23 @@ async def turn_audio(turn_id: str, request: Request):
     cached = _AUDIO_CACHE.get(turn_id)
     if cached is None:
         raise http_error(404, "no_audio", "turn audio not available")
+    audio, ctype, provider, _ = cached
+    return Response(content=audio, media_type=ctype,
+                    headers={"X-Tts-Provider": provider})
+
+
+@router.get("/{turn_id}/audio/{index}")
+async def turn_audio_segment(turn_id: str, index: int, request: Request):
+    from ..auth import check_token
+    device_id = request.query_params.get("device", "")
+    token = request.query_params.get("token")
+    if get_settings().auth_enabled and not check_token(device_id, token):
+        raise http_error(401, "unauthorized", "invalid device token")
+    if index < 0 or index >= 256:
+        raise http_error(404, "no_audio", "segment not available")
+    cached = _AUDIO_CACHE.get("%s_segment_%d" % (turn_id, index))
+    if cached is None:
+        raise http_error(404, "no_audio", "segment not available")
     audio, ctype, provider, _ = cached
     return Response(content=audio, media_type=ctype,
                     headers={"X-Tts-Provider": provider})

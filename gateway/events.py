@@ -34,6 +34,8 @@ ASSISTANT_EVENTS = (
     "assistant.transcript",
     "assistant.response",
     "assistant.audio_started",
+    "assistant.audio_segment",
+    "assistant.audio_segments_done",
     "assistant.audio_level",
     "assistant.audio_finished",
     "assistant.error",

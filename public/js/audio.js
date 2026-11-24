@@ -609,7 +609,7 @@ LAC.audio = (function (u) {
   /* Autoplay rejection: tell the user and replay on the next tap.
    * Guarded by a playback sequence number so a stale pending answer can
    * never hijack a newer turn's tap. */
-  AudioService.prototype._handlePlayBlock = function (url, onEnded) {
+  AudioService.prototype._handlePlayBlock = function (url, onEnded, intermediate, onFailed) {
     var self = this;
     var seq = this._playSeq;
     this._pendingUrl = url;
@@ -626,14 +626,14 @@ LAC.audio = (function (u) {
         var cb = self._pendingEnded;
         self._pendingUrl = null;
         self._pendingEnded = null;
-        self.playSpeech(u, cb);
+        self.playSpeech(u, cb, intermediate, onFailed);
       }
     };
     document.addEventListener('touchstart', retry);
     document.addEventListener('mousedown', retry);
   };
 
-  AudioService.prototype.playSpeech = function (url, onEnded) {
+  AudioService.prototype.playSpeech = function (url, onEnded, intermediate, onFailed) {
     var self = this;
     this._playSeq = (this._playSeq || 0) + 1;
     /* a newer play cancels any stale tap-retry */
@@ -651,17 +651,26 @@ LAC.audio = (function (u) {
         a.onerror = null;
         a.src = url;
         a.onended = function () {
-          if (seq !== self._playSeq) { return; }
-          self.stopSpeech(true);
-          if (onEnded) { onEnded(); }
-        };
+          console.log('[AUDIO] ended', {
+            url: url,
+            seq: seq,
+            currentSeq: self._playSeq,
+            duration: a.duration,
+            currentTime: a.currentTime
+          });
+
+  if (seq !== self._playSeq) { return; }
+  self.stopSpeech(!intermediate);
+  if (onEnded) { onEnded(); }
+};
         a.onerror = function () {
           if (seq !== self._playSeq) { return; }
           if (self.bus) {
             self.bus.emit('assistant.error', { message: 'Speech audio failed to load (check gateway logs)' });
           }
           self.stopSpeech(true);
-          if (onEnded) { onEnded(); }
+          if (onFailed) { onFailed(); }
+          else if (onEnded) { onEnded(); }
         };
         var p = a.play();
         if (p && typeof p.then === 'function') {
@@ -676,28 +685,146 @@ LAC.audio = (function (u) {
             if (seq !== self._playSeq) { return; }
             /* Only retry on gesture-related rejection; report other failures. */
             if (err && err.name === 'NotAllowedError') {
-              self._handlePlayBlock(url, onEnded);
+              self._handlePlayBlock(url, onEnded, intermediate, onFailed);
             } else if (self.bus) {
               self.bus.emit('assistant.error', { message: 'Audio playback failed: ' + ((err && err.message) || 'unknown error') });
               self.stopSpeech(true);
-              if (onEnded) { onEnded(); }
+              if (onFailed) { onFailed(); }
+              else if (onEnded) { onEnded(); }
             }
           });
         }
-      } catch (e) { /* keep simulated */ }
+      } catch (e) {
+        if (this.bus) { this.bus.emit('assistant.error', { message: 'Audio element error: ' + e.message }); }
+        this.stopSpeech(true);
+        if (onFailed) { onFailed(); }
+      }
     }
   };
 
-  /* Synthetic speech: run envelope for `seconds` (mock conversation).
-   * Also drives the audible WebAudio synth when available. */
-  AudioService.prototype.simulateSpeech = function (seconds) {
-    this._speaking = true;
-    this._speechSourceIsReal = false;
-    this._simUntil = u.now() + seconds * 1000;
-    this._speechBurstTimer = 0;
-    this._speechGap = 0;
-    this._startSpeechSynth();
-    if (this.bus) { this.bus.emit('assistant.audio_started', { source: 'speech', real: false }); }
+
+  /* Progressive WAV playback with adaptive startup buffering.
+   * URLs are announced only after TTS has generated each WAV. This buffers
+   * availability, not media bytes; the existing HTMLAudioElement handles fetch.
+   * Older Fire/Silk-compatible ES5 syntax intentionally used throughout. */
+  AudioService.prototype.beginSegmentQueue = function (turnId, onComplete) {
+    if (this._segmentQueue && this._segmentQueue.id === turnId) { return; }
+    this.cancelSegmentQueue();
+    var penalty = this._segmentUnderrunPenalty || 0;
+    this._segmentQueue = {
+      id: turnId, items: {}, next: 0, total: null,
+      playing: false, onComplete: onComplete, failed: false,
+      started: false, waitTimer: null, waitingSince: 0,
+      underruns: 0, initialWaitMs: Math.min(8000, 3000 + penalty * 2000)
+    };
+    console.log('[AUDIO] BEGIN QUEUE', turnId,
+                'startup_wait_ms=', this._segmentQueue.initialWaitMs);
+  };
+
+  AudioService.prototype.cancelSegmentQueue = function () {
+    var q = this._segmentQueue;
+    if (q && q.waitTimer) { clearTimeout(q.waitTimer); q.waitTimer = null; }
+    if (q) { console.log('[AUDIO] QUEUE CANCELLED', q.id, 'next=', q.next); }
+    this._segmentQueue = null;
+    this._playSeq = (this._playSeq || 0) + 1;
+    this.stopSpeech(false);
+  };
+
+  AudioService.prototype.addSpeechSegment = function (turnId, index, url) {
+    var q = this._segmentQueue;
+    index = Number(index);
+    if (!q || q.id !== turnId || !isFinite(index) || index < 0 ||
+        Math.floor(index) !== index || index < q.next ||
+        Object.prototype.hasOwnProperty.call(q.items, index) || !url) { return; }
+    q.items[index] = url;
+    console.log('[AUDIO] SEGMENT READY', turnId, index);
+    this._pumpSegmentQueue();
+  };
+
+  AudioService.prototype.finishSegmentQueue = function (turnId, total) {
+    var q = this._segmentQueue;
+    total = Number(total);
+    if (!q || q.id !== turnId || !isFinite(total) || total < 0 ||
+        Math.floor(total) !== total) { return; }
+    q.total = total;
+    this._pumpSegmentQueue();
+  };
+
+  AudioService.prototype._pumpSegmentQueue = function () {
+    var q = this._segmentQueue, self = this;
+    if (!q || q.playing) { return; }
+    if (q.total !== null && q.next >= q.total) {
+      if (q.waitTimer) { clearTimeout(q.waitTimer); q.waitTimer = null; }
+      this._segmentQueue = null;
+      this._segmentUnderrunPenalty = q.underruns ?
+        Math.min(3, (this._segmentUnderrunPenalty || 0) + 1) :
+        Math.max(0, (this._segmentUnderrunPenalty || 0) - 1);
+      console.log('[AUDIO] QUEUE COMPLETE', q.id,
+                  'underruns=', q.underruns,
+                  'next_penalty=', this._segmentUnderrunPenalty);
+      this.stopSpeech(true);
+      if (q.onComplete) { q.onComplete(); }
+      return;
+    }
+
+    var hasNext = Object.prototype.hasOwnProperty.call(q.items, q.next);
+    if (!hasNext) {
+      if (q.started && !q.waitingSince) {
+        q.waitingSince = Date.now();
+        q.underruns++;
+        console.warn('[AUDIO] UNDERRUN', q.id, 'waiting_for=', q.next);
+      }
+      return;
+    }
+    if (q.waitingSince) {
+      console.log('[AUDIO] UNDERRUN RECOVERED', q.id,
+                  'wait_ms=', Date.now() - q.waitingSince);
+      q.waitingSince = 0;
+    }
+
+    if (!q.started) {
+      /* With unknown total, a first segment may be the only segment.
+       * Give a second segment a bounded chance to arrive; HTTP completion
+       * with total=1 bypasses this wait immediately. */
+      var secondReady = Object.prototype.hasOwnProperty.call(q.items, 1);
+      if (!secondReady && q.total !== 1) {
+        if (!q.waitTimer) {
+          q.waitTimer = setTimeout(function () {
+            if (self._segmentQueue !== q) { return; }
+            q.waitTimer = null;
+            q.started = true;
+            console.log('[AUDIO] STARTUP BUFFER EXPIRED', q.id);
+            self._pumpSegmentQueue();
+          }, q.initialWaitMs);
+        }
+        return;
+      }
+      q.started = true;
+      if (q.waitTimer) { clearTimeout(q.waitTimer); q.waitTimer = null; }
+      console.log('[AUDIO] START PLAYBACK', q.id,
+                  'second_ready=', secondReady);
+    }
+
+    var index = q.next;
+    var url = q.items[index];
+    delete q.items[index];
+    q.next++;
+    q.playing = true;
+    console.log('[AUDIO] PLAY SEGMENT', q.id, index);
+    /* Suppress per-clip finished events; only the final clip ends the turn. */
+    this.playSpeech(url, function () {
+      if (self._segmentQueue !== q) { return; }
+      q.playing = false;
+      self._pumpSegmentQueue();
+    }, true, function () {
+      if (self._segmentQueue !== q) { return; }
+      self.cancelSegmentQueue();
+      if (self.bus) {
+        self.bus.emit('assistant.error', {
+          message: 'Progressive speech stopped: segment ' + index + ' failed'
+        });
+      }
+    });
   };
 
   AudioService.prototype.stopSpeech = function (emitFinish) {
